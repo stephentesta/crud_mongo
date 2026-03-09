@@ -1,0 +1,23 @@
+services:
+  mongo-test:
+    image: mongo:8.0
+    container_name: mongo_crud_test_db
+    ports:
+      - "27018:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: secret
+    tmpfs:
+      - /data/db
+    networks:
+      - mongo_test_net
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+networks:
+  mongo_test_net:
+    driver: bridge
