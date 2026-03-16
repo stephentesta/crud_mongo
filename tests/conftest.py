@@ -20,6 +20,8 @@ async def client():
     from app.main import app
     from app.models.file_metadata import FileMetadata
     from app.models.item import Item
+    from app.models.workflow import Workflow
+    from app.models.workflow_file import WorkflowFile
 
     await init_db()
 
@@ -29,6 +31,8 @@ async def client():
         yield ac
 
     # Cleanup after each test
+    await WorkflowFile.delete_all()
+    await Workflow.delete_all()
     await Item.delete_all()
     await FileMetadata.delete_all()
     bucket = get_gridfs_bucket()

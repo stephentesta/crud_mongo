@@ -1,0 +1,74 @@
+from beanie import PydanticObjectId
+from beanie.operators import In
+
+from app.models.file_metadata import FileMetadata
+from app.models.workflow_file import WorkflowFile, WorkflowFileCreate, WorkflowFileResponse, WorkflowFileUpdate
+
+
+async def add_file_to_workflow(
+    workflow_id: PydanticObjectId,
+    data: WorkflowFileCreate,
+) -> WorkflowFileResponse | None:
+    """Returns None if the referenced file does not exist."""
+    metadata = await FileMetadata.get(data.file_id)
+    if metadata is None:
+        return None
+
+    wf = WorkflowFile(
+        workflow_id=workflow_id,
+        file_id=data.file_id,
+        folder_path=data.folder_path,
+    )
+    await wf.insert()
+
+    return WorkflowFileResponse(
+        id=wf.id,
+        workflow_id=wf.workflow_id,
+        file_id=wf.file_id,
+        folder_path=wf.folder_path,
+        metadata=metadata,
+    )
+
+
+async def list_files_in_workflow(
+    workflow_id: PydanticObjectId,
+) -> list[WorkflowFileResponse]:
+    wf_entries = await WorkflowFile.find(
+        WorkflowFile.workflow_id == workflow_id
+    ).to_list()
+
+    if not wf_entries:
+        return []
+
+    # Single batch query — avoids N individual lookups
+    file_ids = [entry.file_id for entry in wf_entries]
+    metadatas = await FileMetadata.find(In(FileMetadata.id, file_ids)).to_list()
+    metadata_map = {m.id: m for m in metadatas}
+
+    return [
+        WorkflowFileResponse(
+            id=entry.id,
+            workflow_id=entry.workflow_id,
+            file_id=entry.file_id,
+            folder_path=entry.folder_path,
+            metadata=metadata_map[entry.file_id],
+        )
+        for entry in wf_entries
+        if entry.file_id in metadata_map
+    ]
+
+
+async def get_workflow_file(wf_file_id: PydanticObjectId) -> WorkflowFile | None:
+    return await WorkflowFile.get(wf_file_id)
+
+
+async def update_workflow_file(
+    wf: WorkflowFile, data: WorkflowFileUpdate
+) -> WorkflowFile:
+    wf.folder_path = data.folder_path
+    await wf.save()
+    return wf
+
+
+async def remove_file_from_workflow(wf: WorkflowFile) -> None:
+    await wf.delete()

@@ -12,13 +12,15 @@ async def init_db() -> None:
     global _client, _gridfs_bucket
 
     # Local imports prevent circular import between database.py and models
-    from app.models.item import Item
     from app.models.file_metadata import FileMetadata
+    from app.models.item import Item
+    from app.models.workflow import Workflow
+    from app.models.workflow_file import WorkflowFile
 
     _client = AsyncMongoClient(settings.mongodb_url)
     db = _client[settings.database_name]
 
-    await init_beanie(database=db, document_models=[Item, FileMetadata])
+    await init_beanie(database=db, document_models=[Item, FileMetadata, Workflow, WorkflowFile])
 
     _gridfs_bucket = AsyncGridFSBucket(db, bucket_name=settings.gridfs_bucket_name)
 
