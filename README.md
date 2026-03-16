@@ -1,6 +1,6 @@
 # Mongo CRUD
 
-A FastAPI application providing REST CRUD operations backed by MongoDB. Supports a general-purpose item collection and a file storage system using MongoDB GridFS, with a separate metadata collection for querying and filtering uploaded files.
+A FastAPI application providing REST CRUD operations backed by MongoDB. Supports a general-purpose item collection, a file storage system using MongoDB GridFS, and a workflow system that organises files into named containers with per-workflow folder structures.
 
 ## Stack
 
@@ -26,18 +26,24 @@ app/
 ├── database.py        # MongoDB client, Beanie initialisation, GridFS bucket
 ├── main.py            # FastAPI app, lifespan, router registration
 ├── models/
-│   ├── item.py        # Item Beanie Document + ItemCreate/ItemUpdate schemas
-│   └── file_metadata.py  # FileMetadata Beanie Document + FileMetadataUpdate
+│   ├── item.py           # Item Beanie Document + ItemCreate/ItemUpdate schemas
+│   ├── file_metadata.py  # FileMetadata Beanie Document + FileMetadataUpdate
+│   ├── workflow.py       # Workflow Beanie Document + WorkflowCreate/Update schemas
+│   └── workflow_file.py  # WorkflowFile Document (indexed) + request/response schemas
 ├── routes/
-│   ├── item.py        # Item HTTP route handlers
-│   └── files.py       # File upload/download/metadata route handlers
+│   ├── item.py           # Item HTTP route handlers
+│   ├── files.py          # File upload/download/metadata route handlers
+│   └── workflows.py      # Workflow CRUD + nested file assignment route handlers
 └── crud/
-    ├── item.py        # Item database operations (Beanie)
-    └── files.py       # GridFS + FileMetadata database operations
+    ├── item.py           # Item database operations (Beanie)
+    ├── files.py          # GridFS + FileMetadata database operations
+    ├── workflow.py       # Workflow database operations (cascade delete)
+    └── workflow_files.py # WorkflowFile assignments + batch metadata join
 tests/
-├── conftest.py        # Shared fixtures: AsyncClient, DB init, cleanup
-├── test_items.py      # Item CRUD endpoint tests
-└── test_files.py      # File upload/download/metadata tests
+├── conftest.py           # Shared fixtures: AsyncClient, DB init, cleanup
+├── test_items.py         # Item CRUD endpoint tests
+├── test_files.py         # File upload/download/metadata tests
+└── test_workflows.py     # Workflow CRUD + file assignment tests
 docker/
 └── mongo-init.js      # Creates app_user and initialises collections on first run
 docker-compose.yml         # Dev: MongoDB 8.0 + Mongo Express UI
@@ -51,8 +57,38 @@ docker-compose.test.yml    # Test: isolated MongoDB on port 27018 (tmpfs, no per
 **`file_metadata`** — stores queryable metadata for uploaded files: filename, content type,
 size, description, tags, uploader, and a `gridfs_id` reference to the raw binary stored in GridFS.
 
+**`workflows`** — named containers that organise files into a folder structure. Workflow-level
+metadata (name, description, timestamps) lives here independently of any file assignments.
+
+**`workflow_files`** — junction collection linking a `Workflow` to a `FileMetadata` document,
+with a `folder_path` field that records where the file sits *within that specific workflow*.
+The same file can appear in multiple workflows at different folder paths. Two MongoDB indexes
+are defined: a compound index on `(workflow_id, folder_path)` for fast folder-tree queries,
+and a single-field index on `file_id` for cascade cleanup when files are deleted.
+
 **GridFS (`fs.files` + `fs.chunks`)** — stores binary file data, automatically chunked for
 files larger than 16 MB.
+
+### Workflow Design
+
+Workflows use a **junction collection** pattern (Option C) rather than embedding file lists
+inside the workflow document or adding workflow fields to `FileMetadata`. This means:
+
+- A file can belong to multiple workflows simultaneously
+- The folder path is a property of the *relationship*, not the file — `report.pdf` can be
+  in `/finance` in one workflow and `/archive` in another
+- Querying all files in a workflow uses a two-step batch fetch (one query for `WorkflowFile`
+  entries, one `$in` query for all `FileMetadata`) — no N+1 queries
+
+```
+GET /api/v1/workflows/{id}/files  →  WorkflowFileResponse[]
+        │
+        ├─ 1. WorkflowFile.find(workflow_id == id)          [uses compound index]
+        ├─ 2. FileMetadata.find(id IN [file_ids])            [single batch query]
+        └─ 3. Join in-memory → return with metadata embedded
+```
+
+Deleting a workflow cascades: all `WorkflowFile` entries for that workflow are removed first.
 
 ### File Upload Flow
 
@@ -123,6 +159,54 @@ All endpoints are prefixed with `/api/v1`.
 **Upload form fields:** `file` (required), `description`, `tags` (repeatable), `uploader`
 
 **List query params:** `?content_type=image/png`, `?tags=invoice&tags=2025`
+
+### Workflows
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/workflows/` | Create a workflow |
+| `GET` | `/workflows/` | List all workflows |
+| `GET` | `/workflows/{id}` | Get a workflow |
+| `PATCH` | `/workflows/{id}` | Update name/description |
+| `DELETE` | `/workflows/{id}` | Delete workflow and all file assignments |
+| `POST` | `/workflows/{id}/files` | Add a file to the workflow with a folder path |
+| `GET` | `/workflows/{id}/files` | List all files in the workflow (metadata embedded) |
+| `PATCH` | `/workflows/{id}/files/{wf_file_id}` | Move a file to a different folder |
+| `DELETE` | `/workflows/{id}/files/{wf_file_id}` | Remove a file from the workflow |
+
+**Create workflow schema:**
+```json
+{
+  "name": "Q1 Review",
+  "description": "First quarter documents"
+}
+```
+
+**Add file to workflow schema:**
+```json
+{
+  "file_id": "<FileMetadata id>",
+  "folder_path": "/documents/legal"
+}
+```
+
+**List files response** — each entry embeds the full `FileMetadata`:
+```json
+[
+  {
+    "id": "...",
+    "workflow_id": "...",
+    "file_id": "...",
+    "folder_path": "/documents/legal",
+    "metadata": {
+      "filename": "contract.pdf",
+      "content_type": "application/pdf",
+      "size_bytes": 204800,
+      "tags": ["legal", "q1"]
+    }
+  }
+]
+```
 
 ---
 
@@ -229,4 +313,21 @@ curl -OJ http://localhost:8000/api/v1/files/{id}/download
 
 ```bash
 curl "http://localhost:8000/api/v1/files/?tags=finance&tags=2025"
+```
+
+### Create a workflow and add a file
+
+```bash
+# Create workflow
+curl -X POST http://localhost:8000/api/v1/workflows/ \
+  -H "Content-Type: application/json" \
+  -d '{"name": "Q1 Review", "description": "First quarter documents"}'
+
+# Add a file to the workflow at a folder path
+curl -X POST http://localhost:8000/api/v1/workflows/{workflow_id}/files \
+  -H "Content-Type: application/json" \
+  -d '{"file_id": "{file_id}", "folder_path": "/documents/finance"}'
+
+# List all files in the workflow (with metadata embedded)
+curl http://localhost:8000/api/v1/workflows/{workflow_id}/files
 ```
