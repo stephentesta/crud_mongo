@@ -83,7 +83,7 @@ async def test_delete_workflow(client: AsyncClient):
     # Add a file to the workflow so we can verify cascade delete
     await client.post(
         f"{BASE}/{workflow_id}/files",
-        json={"file_id": file_id, "folder_path": "/docs"},
+        json={"file_id": file_id, "folder": "initial"},
     )
 
     delete_resp = await client.delete(f"{BASE}/{workflow_id}")
@@ -103,14 +103,14 @@ async def test_add_file_to_workflow(client: AsyncClient):
 
     resp = await client.post(
         f"{BASE}/{workflow_id}/files",
-        json={"file_id": file_id, "folder_path": "/documents/legal"},
+        json={"file_id": file_id, "folder": "draft"},
     )
     assert resp.status_code == 201
     body = resp.json()
     assert body["id"]
     assert body["workflow_id"] == workflow_id
     assert body["file_id"] == file_id
-    assert body["folder_path"] == "/documents/legal"
+    assert body["folder"] == "draft"
     assert body["metadata"]["filename"] == FILE_NAME
     assert body["metadata"]["content_type"] == CONTENT_TYPE
 
@@ -122,11 +122,11 @@ async def test_list_files_in_workflow(client: AsyncClient):
 
     await client.post(
         f"{BASE}/{workflow_id}/files",
-        json={"file_id": file_a, "folder_path": "/docs"},
+        json={"file_id": file_a, "folder": "initial"},
     )
     await client.post(
         f"{BASE}/{workflow_id}/files",
-        json={"file_id": file_b, "folder_path": "/images"},
+        json={"file_id": file_b, "folder": "approved"},
     )
 
     resp = await client.get(f"{BASE}/{workflow_id}/files")
@@ -146,16 +146,16 @@ async def test_update_workflow_file(client: AsyncClient):
     wf_file_id = (
         await client.post(
             f"{BASE}/{workflow_id}/files",
-            json={"file_id": file_id, "folder_path": "/old"},
+            json={"file_id": file_id, "folder": "initial"},
         )
     ).json()["id"]
 
     resp = await client.patch(
         f"{BASE}/{workflow_id}/files/{wf_file_id}",
-        json={"folder_path": "/new/location"},
+        json={"folder": "approved"},
     )
     assert resp.status_code == 200
-    assert resp.json()["folder_path"] == "/new/location"
+    assert resp.json()["folder"] == "approved"
 
 
 async def test_remove_file_from_workflow(client: AsyncClient):
@@ -165,7 +165,7 @@ async def test_remove_file_from_workflow(client: AsyncClient):
     wf_file_id = (
         await client.post(
             f"{BASE}/{workflow_id}/files",
-            json={"file_id": file_id, "folder_path": "/docs"},
+            json={"file_id": file_id, "folder": "initial"},
         )
     ).json()["id"]
 
@@ -181,7 +181,7 @@ async def test_add_file_not_found(client: AsyncClient):
 
     resp = await client.post(
         f"{BASE}/{workflow_id}/files",
-        json={"file_id": "507f1f77bcf86cd799439011", "folder_path": "/docs"},
+        json={"file_id": "507f1f77bcf86cd799439011", "folder": "initial"},
     )
     assert resp.status_code == 404
 
@@ -191,6 +191,46 @@ async def test_add_file_workflow_not_found(client: AsyncClient):
 
     resp = await client.post(
         f"{BASE}/507f1f77bcf86cd799439011/files",
-        json={"file_id": file_id, "folder_path": "/docs"},
+        json={"file_id": file_id, "folder": "initial"},
     )
     assert resp.status_code == 404
+
+
+async def test_upload_and_add_file(client: AsyncClient):
+    workflow_id = (await _create_workflow(client))["id"]
+
+    resp = await client.post(
+        f"{BASE}/{workflow_id}/files/upload",
+        files={"file": (FILE_NAME, FILE_CONTENT, CONTENT_TYPE)},
+        data={"folder": "draft"},
+    )
+    assert resp.status_code == 201
+    body = resp.json()
+    assert body["id"]
+    assert body["workflow_id"] == workflow_id
+    assert body["folder"] == "draft"
+    assert body["metadata"]["filename"] == FILE_NAME
+    assert body["metadata"]["content_type"] == CONTENT_TYPE
+
+
+async def test_list_files_by_folder(client: AsyncClient):
+    workflow_id = (await _create_workflow(client))["id"]
+    file_a = (await _upload_file(client))["id"]
+    file_b = (await _upload_file(client))["id"]
+    file_c = (await _upload_file(client))["id"]
+
+    await client.post(f"{BASE}/{workflow_id}/files", json={"file_id": file_a, "folder": "initial"})
+    await client.post(f"{BASE}/{workflow_id}/files", json={"file_id": file_b, "folder": "draft"})
+    await client.post(f"{BASE}/{workflow_id}/files", json={"file_id": file_c, "folder": "draft"})
+
+    resp = await client.get(f"{BASE}/{workflow_id}/files/folder/draft")
+    assert resp.status_code == 200
+    entries = resp.json()
+    assert len(entries) == 2
+    assert all(e["folder"] == "draft" for e in entries)
+
+    resp_initial = await client.get(f"{BASE}/{workflow_id}/files/folder/initial")
+    assert len(resp_initial.json()) == 1
+
+    resp_empty = await client.get(f"{BASE}/{workflow_id}/files/folder/approved")
+    assert resp_empty.json() == []

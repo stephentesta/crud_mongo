@@ -61,10 +61,11 @@ size, description, tags, uploader, and a `gridfs_id` reference to the raw binary
 metadata (name, description, timestamps) lives here independently of any file assignments.
 
 **`workflow_files`** — junction collection linking a `Workflow` to a `FileMetadata` document,
-with a `folder_path` field that records where the file sits *within that specific workflow*.
-The same file can appear in multiple workflows at different folder paths. Two MongoDB indexes
-are defined: a compound index on `(workflow_id, folder_path)` for fast folder-tree queries,
-and a single-field index on `file_id` for cascade cleanup when files are deleted.
+with a `folder` field that records which stage folder the file sits in *within that specific
+workflow*. The `folder` value is a `FolderCategory` enum: `initial`, `draft`, `approved`,
+or `post-approval`. The same file can appear in multiple workflows in different folders. Two
+MongoDB indexes are defined: a compound index on `(workflow_id, folder)` for fast per-folder
+queries, and a single-field index on `file_id` for cascade cleanup when files are deleted.
 
 **GridFS (`fs.files` + `fs.chunks`)** — stores binary file data, automatically chunked for
 files larger than 16 MB.
@@ -75,16 +76,16 @@ Workflows use a **junction collection** pattern (Option C) rather than embedding
 inside the workflow document or adding workflow fields to `FileMetadata`. This means:
 
 - A file can belong to multiple workflows simultaneously
-- The folder path is a property of the *relationship*, not the file — `report.pdf` can be
-  in `/finance` in one workflow and `/archive` in another
-- Querying all files in a workflow uses a two-step batch fetch (one query for `WorkflowFile`
-  entries, one `$in` query for all `FileMetadata`) — no N+1 queries
+- The folder category is a property of the *relationship*, not the file — `report.pdf` can be
+  in `draft` in one workflow and `approved` in another
+- Querying all files in a workflow (or in a specific folder) uses a two-step batch fetch — no N+1 queries
 
 ```
-GET /api/v1/workflows/{id}/files  →  WorkflowFileResponse[]
+GET /api/v1/workflows/{id}/files               →  WorkflowFileResponse[]
+GET /api/v1/workflows/{id}/files/folder/{cat}  →  WorkflowFileResponse[] (filtered)
         │
-        ├─ 1. WorkflowFile.find(workflow_id == id)          [uses compound index]
-        ├─ 2. FileMetadata.find(id IN [file_ids])            [single batch query]
+        ├─ 1. WorkflowFile.find(workflow_id == id [, folder == cat])  [compound index]
+        ├─ 2. FileMetadata.find(id IN [file_ids])                      [single batch query]
         └─ 3. Join in-memory → return with metadata embedded
 ```
 
@@ -169,9 +170,11 @@ All endpoints are prefixed with `/api/v1`.
 | `GET` | `/workflows/{id}` | Get a workflow |
 | `PATCH` | `/workflows/{id}` | Update name/description |
 | `DELETE` | `/workflows/{id}` | Delete workflow and all file assignments |
-| `POST` | `/workflows/{id}/files` | Add a file to the workflow with a folder path |
+| `POST` | `/workflows/{id}/files` | Add an existing file to the workflow with a folder category |
+| `POST` | `/workflows/{id}/files/upload` | Upload a new file and add it to the workflow in one step |
 | `GET` | `/workflows/{id}/files` | List all files in the workflow (metadata embedded) |
-| `PATCH` | `/workflows/{id}/files/{wf_file_id}` | Move a file to a different folder |
+| `GET` | `/workflows/{id}/files/folder/{folder}` | List files in a specific folder category |
+| `PATCH` | `/workflows/{id}/files/{wf_file_id}` | Move a file to a different folder category |
 | `DELETE` | `/workflows/{id}/files/{wf_file_id}` | Remove a file from the workflow |
 
 **Create workflow schema:**
@@ -182,13 +185,24 @@ All endpoints are prefixed with `/api/v1`.
 }
 ```
 
-**Add file to workflow schema:**
+**Folder categories** (`FolderCategory` enum):
+
+| Value | Description |
+|---|---|
+| `initial` | Newly received documents |
+| `draft` | Work in progress |
+| `approved` | Approved documents |
+| `post-approval` | Documents processed after approval |
+
+**Add existing file to workflow schema:**
 ```json
 {
   "file_id": "<FileMetadata id>",
-  "folder_path": "/documents/legal"
+  "folder": "draft"
 }
 ```
+
+**Upload and add file** — multipart form fields: `file` (required), `folder` (required, enum value)
 
 **List files response** — each entry embeds the full `FileMetadata`:
 ```json
@@ -197,7 +211,7 @@ All endpoints are prefixed with `/api/v1`.
     "id": "...",
     "workflow_id": "...",
     "file_id": "...",
-    "folder_path": "/documents/legal",
+    "folder": "draft",
     "metadata": {
       "filename": "contract.pdf",
       "content_type": "application/pdf",
@@ -323,11 +337,19 @@ curl -X POST http://localhost:8000/api/v1/workflows/ \
   -H "Content-Type: application/json" \
   -d '{"name": "Q1 Review", "description": "First quarter documents"}'
 
-# Add a file to the workflow at a folder path
+# Add an existing file to the workflow in a folder category
 curl -X POST http://localhost:8000/api/v1/workflows/{workflow_id}/files \
   -H "Content-Type: application/json" \
-  -d '{"file_id": "{file_id}", "folder_path": "/documents/finance"}'
+  -d '{"file_id": "{file_id}", "folder": "draft"}'
+
+# Upload a new file directly into a workflow folder in one step
+curl -X POST http://localhost:8000/api/v1/workflows/{workflow_id}/files/upload \
+  -F "file=@/path/to/document.pdf" \
+  -F "folder=draft"
 
 # List all files in the workflow (with metadata embedded)
 curl http://localhost:8000/api/v1/workflows/{workflow_id}/files
+
+# List only files in a specific folder category
+curl http://localhost:8000/api/v1/workflows/{workflow_id}/files/folder/draft
 ```

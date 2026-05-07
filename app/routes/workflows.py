@@ -1,6 +1,8 @@
 from beanie import PydanticObjectId
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile, status
+from gridfs import AsyncGridFSBucket
 
+from app.crud.files import upload_file
 from app.crud.workflow import (
     create_workflow,
     delete_workflow,
@@ -12,11 +14,14 @@ from app.crud.workflow_files import (
     add_file_to_workflow,
     get_workflow_file,
     list_files_in_workflow,
+    list_files_in_workflow_folder,
     remove_file_from_workflow,
     update_workflow_file,
 )
+from app.database import get_gridfs_bucket
 from app.models.workflow import Workflow, WorkflowCreate, WorkflowUpdate
 from app.models.workflow_file import (
+    FolderCategory,
     WorkflowFile,
     WorkflowFileCreate,
     WorkflowFileResponse,
@@ -24,6 +29,10 @@ from app.models.workflow_file import (
 )
 
 router = APIRouter(prefix="/workflows", tags=["workflows"])
+
+
+def _bucket() -> AsyncGridFSBucket:
+    return get_gridfs_bucket()
 
 
 async def _get_workflow_or_404(workflow_id: PydanticObjectId) -> Workflow:
@@ -93,6 +102,39 @@ async def add_file(workflow_id: PydanticObjectId, data: WorkflowFileCreate) -> W
 async def list_files(workflow_id: PydanticObjectId) -> list[WorkflowFileResponse]:
     await _get_workflow_or_404(workflow_id)
     return await list_files_in_workflow(workflow_id)
+
+
+@router.post(
+    "/{workflow_id}/files/upload",
+    response_model=WorkflowFileResponse,
+    response_model_by_alias=False,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_and_add_file(
+    workflow_id: PydanticObjectId,
+    file: UploadFile,
+    folder: FolderCategory = Form(...),
+    bucket: AsyncGridFSBucket = Depends(_bucket),
+) -> WorkflowFileResponse:
+    await _get_workflow_or_404(workflow_id)
+    metadata = await upload_file(bucket, file)
+    result = await add_file_to_workflow(
+        workflow_id, WorkflowFileCreate(file_id=metadata.id, folder=folder)
+    )
+    return result
+
+
+@router.get(
+    "/{workflow_id}/files/folder/{folder}",
+    response_model=list[WorkflowFileResponse],
+    response_model_by_alias=False,
+)
+async def list_files_by_folder(
+    workflow_id: PydanticObjectId,
+    folder: FolderCategory,
+) -> list[WorkflowFileResponse]:
+    await _get_workflow_or_404(workflow_id)
+    return await list_files_in_workflow_folder(workflow_id, folder)
 
 
 @router.patch(
