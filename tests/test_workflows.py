@@ -3,7 +3,11 @@ from httpx import AsyncClient
 BASE = "/api/v1/workflows"
 FILES_BASE = "/api/v1/files"
 
-WORKFLOW_PAYLOAD = {"name": "Q1 Review", "description": "First quarter documents"}
+WORKFLOW_PAYLOAD = {
+    "name": "Q1 Review",
+    "description": "First quarter documents",
+    "folder_categories": ["initial", "draft", "approved", "post-approval"],
+}
 
 FILE_CONTENT = b"workflow test file"
 FILE_NAME = "report.pdf"
@@ -39,6 +43,7 @@ async def test_create_workflow(client: AsyncClient):
     assert body["id"]
     assert body["name"] == WORKFLOW_PAYLOAD["name"]
     assert body["description"] == WORKFLOW_PAYLOAD["description"]
+    assert body["folder_categories"] == WORKFLOW_PAYLOAD["folder_categories"]
     assert "created_at" in body
     assert body["updated_at"] is None
 
@@ -234,3 +239,43 @@ async def test_list_files_by_folder(client: AsyncClient):
 
     resp_empty = await client.get(f"{BASE}/{workflow_id}/files/folder/approved")
     assert resp_empty.json() == []
+
+
+async def test_add_file_disallowed_folder(client: AsyncClient):
+    workflow_id = (await _create_workflow(client, folder_categories=["initial"]))["id"]
+    file_id = (await _upload_file(client))["id"]
+
+    resp = await client.post(
+        f"{BASE}/{workflow_id}/files",
+        json={"file_id": file_id, "folder": "draft"},
+    )
+    assert resp.status_code == 422
+
+
+async def test_upload_and_add_file_disallowed_folder(client: AsyncClient):
+    workflow_id = (await _create_workflow(client, folder_categories=["initial"]))["id"]
+
+    resp = await client.post(
+        f"{BASE}/{workflow_id}/files/upload",
+        files={"file": (FILE_NAME, FILE_CONTENT, CONTENT_TYPE)},
+        data={"folder": "draft"},
+    )
+    assert resp.status_code == 422
+
+
+async def test_update_workflow_file_disallowed_folder(client: AsyncClient):
+    workflow_id = (await _create_workflow(client, folder_categories=["initial", "draft"]))["id"]
+    file_id = (await _upload_file(client))["id"]
+
+    wf_file_id = (
+        await client.post(
+            f"{BASE}/{workflow_id}/files",
+            json={"file_id": file_id, "folder": "initial"},
+        )
+    ).json()["id"]
+
+    resp = await client.patch(
+        f"{BASE}/{workflow_id}/files/{wf_file_id}",
+        json={"folder": "approved"},
+    )
+    assert resp.status_code == 422

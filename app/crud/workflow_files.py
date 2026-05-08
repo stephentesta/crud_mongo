@@ -2,20 +2,25 @@ from beanie import PydanticObjectId
 from beanie.operators import In
 
 from app.models.file_metadata import FileMetadata
+from app.models.workflow import Workflow
 from app.models.workflow_file import FolderCategory, WorkflowFile, WorkflowFileCreate, WorkflowFileResponse, WorkflowFileUpdate
 
 
 async def add_file_to_workflow(
-    workflow_id: PydanticObjectId,
+    workflow: Workflow,
     data: WorkflowFileCreate,
 ) -> WorkflowFileResponse | None:
-    """Returns None if the referenced file does not exist."""
+    """Returns None if the referenced file does not exist. Raises ValueError if folder is not allowed."""
+    if data.folder not in workflow.folder_categories:
+        allowed = ", ".join(c.value for c in workflow.folder_categories)
+        raise ValueError(f"Folder '{data.folder.value}' is not allowed for this workflow. Allowed: {allowed}")
+
     metadata = await FileMetadata.get(data.file_id)
     if metadata is None:
         return None
 
     wf = WorkflowFile(
-        workflow_id=workflow_id,
+        workflow_id=workflow.id,
         file_id=data.file_id,
         folder=data.folder,
     )
@@ -76,8 +81,11 @@ async def get_workflow_file(wf_file_id: PydanticObjectId) -> WorkflowFile | None
 
 
 async def update_workflow_file(
-    wf: WorkflowFile, data: WorkflowFileUpdate
+    wf: WorkflowFile, data: WorkflowFileUpdate, workflow: Workflow
 ) -> WorkflowFile:
+    if data.folder not in workflow.folder_categories:
+        allowed = ", ".join(c.value for c in workflow.folder_categories)
+        raise ValueError(f"Folder '{data.folder.value}' is not allowed for this workflow. Allowed: {allowed}")
     wf.folder = data.folder
     await wf.save()
     return wf

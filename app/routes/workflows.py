@@ -87,8 +87,11 @@ async def delete(workflow_id: PydanticObjectId) -> None:
     status_code=status.HTTP_201_CREATED,
 )
 async def add_file(workflow_id: PydanticObjectId, data: WorkflowFileCreate) -> WorkflowFileResponse:
-    await _get_workflow_or_404(workflow_id)
-    result = await add_file_to_workflow(workflow_id, data)
+    workflow = await _get_workflow_or_404(workflow_id)
+    try:
+        result = await add_file_to_workflow(workflow, data)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e))
     if result is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found")
     return result
@@ -116,10 +119,16 @@ async def upload_and_add_file(
     folder: FolderCategory = Form(...),
     bucket: AsyncGridFSBucket = Depends(_bucket),
 ) -> WorkflowFileResponse:
-    await _get_workflow_or_404(workflow_id)
+    workflow = await _get_workflow_or_404(workflow_id)
+    if folder not in workflow.folder_categories:
+        allowed = ", ".join(c.value for c in workflow.folder_categories)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Folder '{folder.value}' is not allowed for this workflow. Allowed: {allowed}",
+        )
     metadata = await upload_file(bucket, file)
     result = await add_file_to_workflow(
-        workflow_id, WorkflowFileCreate(file_id=metadata.id, folder=folder)
+        workflow, WorkflowFileCreate(file_id=metadata.id, folder=folder)
     )
     return result
 
@@ -147,9 +156,12 @@ async def update_file(
     wf_file_id: PydanticObjectId,
     data: WorkflowFileUpdate,
 ) -> WorkflowFile:
-    await _get_workflow_or_404(workflow_id)
+    workflow = await _get_workflow_or_404(workflow_id)
     wf = await _get_wf_file_or_404(wf_file_id)
-    return await update_workflow_file(wf, data)
+    try:
+        return await update_workflow_file(wf, data, workflow)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e))
 
 
 @router.delete("/{workflow_id}/files/{wf_file_id}", status_code=status.HTTP_204_NO_CONTENT)
